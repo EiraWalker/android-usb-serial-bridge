@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Use the Android USB Serial Bridge from Termux."""
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+
+
+APP_PROCESS = '/system/bin/app_process'
+MAIN_CLASS = 'io.github.eirawalker.usbserialbridge.termux.TermuxBridge'
+ROOT = Path(__file__).resolve().parent
+SETUP = 'See the Termux installation instructions.'
+
+
+def decimal_in_range(low, high):
+    def parse(value):
+        try:
+            number = int(value) if re.fullmatch(r'[0-9]+', value) else -1
+        except ValueError:
+            number = -1
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(f'expected a decimal integer from {low} to {high}')
+        return number
+    return parse
+
+
+def opaque_name(value):
+    if not value:
+        raise argparse.ArgumentTypeError('expected a nonempty device name from usb-serial list')
+    return value
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog='usb-serial', description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('list', help='list attached serial ports', allow_abbrev=False)
+    opening = commands.add_parser('open', help='relay bytes over a serial port', allow_abbrev=False)
+    opening.add_argument('--device', type=opaque_name, help='exact device name from list')
+    opening.add_argument('--port', type=decimal_in_range(0, 2**31 - 1), default=0,
+                         help='zero-based port index (default: %(default)s)')
+    opening.add_argument('--baud', type=decimal_in_range(50, 4_000_000), default=115200,
+                         help='serial baud rate, 8N1 (default: %(default)s)')
+    opening.add_argument('--wake', action='store_true', help='send one CR byte after opening')
+    opening.add_argument('--escape', action='store_true', help='exit on Ctrl+] (interactive terminal only)')
+    return parser.parse_args(argv)
+
+
+def bridge_args(options, uid):
+    args = [str(uid), options.command]
+    if options.command == 'open':
+        args += [options.device or '', str(options.port), str(options.baud),
+                 'true' if options.wake else 'false']
+    return args
+
+
+def parse_uid(raw, own_uid):
+    if not re.fullmatch(rb'[1-9][0-9]{4,9}\n', raw):
+        raise ValueError('invalid UID metadata')
+    uid = int(raw)
+    if (uid > 2**31 - 1 or uid == own_uid or uid // 100000 != own_uid // 100000
+            or not 10000 <= uid % 100000 <= 19999):
+        raise ValueError('not a distinct app UID in this Android profile')
+    return uid
+
+
+def installed_uid(root):
+    try:
+        own_uid = os.geteuid()
+        directory = root.stat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != own_uid or directory.st_mode & 0o077:
+            raise ValueError('installation directory is not private')
+        fd = os.open(root / 'usb-serial.uid', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != own_uid or info.st_mode & 0o077:
+                raise ValueError('UID metadata is not private')
+            return parse_uid(stream.read(12), own_uid)
+    except (AttributeError, OSError, ValueError):
+        raise RuntimeError(f'Missing or invalid private broker UID metadata. {SETUP}') from None
+
+
+def launch(root, options, uid):
+    helper = root / 'usb-serial-binder.jar'
+    try:
+        info = helper.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o222:
+            raise ValueError('DEX helper is not a read-only regular file owned by Termux')
+    except (OSError, ValueError):
+        raise RuntimeError(f'Missing or unsafe DEX helper. {SETUP}') from None
+
+    env = dict(os.environ, CLASSPATH=str(helper))
+    env.pop('LD_PRELOAD', None)
+    env.pop('LD_LIBRARY_PATH', None)
+    args = [APP_PROCESS, '-Xnoimage-dex2oat', '/', MAIN_CLASS, *bridge_args(options, uid)]
+    if options.command == 'list' or not sys.stdin.isatty():
+        return subprocess.run(args, env=env, check=False).returncode
+
+    with raw_terminal(sys.stdin.fileno(), options.escape):
+        return subprocess.run(args, env=env, check=False).returncode
+
+
+@contextmanager
+def raw_terminal(terminal, escape):
+    import termios
+    import tty
+
+    before = termios.tcgetattr(terminal)
+    try:
+        tty.setraw(terminal, termios.TCSANOW)
+        if escape:
+            # Let the terminal driver interrupt the foreground process group even when
+            # the serial writer is blocked. No byte scanning is needed in the Java relay.
+            settings = termios.tcgetattr(terminal)
+            disabled = os.fpathconf(terminal, 'PC_VDISABLE')
+            settings[3] |= termios.ISIG
+            settings[6][termios.VINTR] = b'\x1d'
+            settings[6][termios.VQUIT] = bytes([disabled])
+            settings[6][termios.VSUSP] = bytes([disabled])
+            termios.tcsetattr(terminal, termios.TCSANOW, settings)
+        yield
+    finally:
+        termios.tcsetattr(terminal, termios.TCSANOW, before)
+
+
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def main(argv=None):
+    options = parse_args(argv)
+    escape = options.command == 'open' and options.escape
+    if escape and not sys.stdin.isatty():
+        print('usb-serial: --escape requires a terminal on stdin.', file=sys.stderr)
+        return 2
+    signal.signal(signal.SIGTERM, interrupted)
+    if hasattr(signal, 'SIGHUP'):
+        signal.signal(signal.SIGHUP, interrupted)
+    try:
+        code = launch(ROOT, options, installed_uid(ROOT))
+        if escape and code == -signal.SIGINT:
+            return 0
+        return code if code >= 0 else 128 - code
+    except KeyboardInterrupt:
+        return 0 if escape else 130
+    except OSError:
+        print('Could not run the Android Binder helper or configure the terminal.', file=sys.stderr)
+    except RuntimeError as failure:
+        print(failure, file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

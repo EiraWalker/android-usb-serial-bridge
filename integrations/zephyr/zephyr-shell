@@ -1,0 +1,9 @@
+#!/system/bin/sh
+# Thin Zephyr integration: the broker itself does not parse Zephyr commands.
+set -eu
+if [ "${1-}" != usb ]; then
+    printf '%s\n' 'Usage: zephyr-shell usb [usb-serial open options]' >&2
+    exit 2
+fi
+shift
+exec usb-serial open --wake --escape "$@"

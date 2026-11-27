@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.eirawalker.usbserialbridge">
+
+    <uses-feature android:name="android.hardware.usb.host" android:required="true" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The client check must be able to see every package sharing the caller's UID. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- API 31–32 equivalent of RECEIVER_NOT_EXPORTED for the USB permission callback. -->
+    <permission
+        android:name="io.github.eirawalker.usbserialbridge.permission.USB_PERMISSION_CALLBACK"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.eirawalker.usbserialbridge.permission.USB_PERMISSION_CALLBACK" />
+
+    <application
+        android:allowBackup="false"
+        android:label="USB Serial Bridge"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name=".BridgeProvider"
+            android:authorities="io.github.eirawalker.usbserialbridge.bridge"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+        <receiver android:name=".BridgeReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.eirawalker.usbserialbridge.BRIDGE" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".BridgeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+    </application>
+</manifest>

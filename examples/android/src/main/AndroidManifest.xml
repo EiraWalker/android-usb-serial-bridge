@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Merge this visibility declaration into your client application's manifest. -->
+    <queries>
+        <provider android:authorities="io.github.eirawalker.usbserialbridge.bridge" />
+    </queries>
+</manifest>
