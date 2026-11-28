@@ -15,6 +15,7 @@ APP_PROCESS = '/system/bin/app_process'
 MAIN_CLASS = 'io.github.eirawalker.usbserialbridge.termux.TermuxBridge'
 ROOT = Path(__file__).resolve().parent
 SETUP = 'See the Termux installation instructions.'
+LIST_HEADER = 'DEVICE\tPORT\tVID:PID\tUSB-GRANTED\tLABEL'
 
 
 def decimal_in_range(low, high):
@@ -39,6 +40,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(prog='usb-serial', description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('list', help='list attached serial ports', allow_abbrev=False)
+    commands.add_parser('doctor', help='check USB setup without opening a port', allow_abbrev=False)
     opening = commands.add_parser('open', help='relay bytes over a serial port', allow_abbrev=False)
     opening.add_argument('--device', type=opaque_name, help='exact device name from list')
     opening.add_argument('--port', type=decimal_in_range(0, 2**31 - 1), default=0,
@@ -51,7 +53,7 @@ def parse_args(argv):
 
 
 def bridge_args(options, uid):
-    args = [str(uid), options.command]
+    args = [str(uid), 'list' if options.command == 'doctor' else options.command]
     if options.command == 'open':
         args += [options.device or '', str(options.port), str(options.baud),
                  'true' if options.wake else 'false']
@@ -97,11 +99,44 @@ def launch(root, options, uid):
     env.pop('LD_PRELOAD', None)
     env.pop('LD_LIBRARY_PATH', None)
     args = [APP_PROCESS, '-Xnoimage-dex2oat', '/', MAIN_CLASS, *bridge_args(options, uid)]
+    if options.command == 'doctor':
+        try:
+            result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                    encoding='utf-8', errors='replace', timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError('usb-serial: USB bridge check timed out. Open USB Serial Bridge and retry.') from None
+        return report_setup(result)
     if options.command == 'list' or not sys.stdin.isatty():
         return subprocess.run(args, env=env, check=False).returncode
 
     with raw_terminal(sys.stdin.fileno(), options.escape):
         return subprocess.run(args, env=env, check=False).returncode
+
+
+def report_setup(result):
+    if result.stderr:
+        print(result.stderr, end='', file=sys.stderr)
+    if result.returncode != 0:
+        if not result.stderr:
+            print('usb-serial: Binder helper failed. Open USB Serial Bridge and retry.', file=sys.stderr)
+        return result.returncode
+
+    header, _, body = result.stdout.partition('\n')
+    rows = [line.split('\t') for line in body.removesuffix('\n').split('\n')] if body else []
+    if header != LIST_HEADER or any(len(row) != 5 or row[3] not in ('yes', 'no') for row in rows):
+        raise RuntimeError('usb-serial: unrecognized port list. Reinstall the matching Termux client.')
+
+    count = len(rows)
+    granted = sum(row[3] == 'yes' for row in rows)
+    print(f'Broker reachable: {count} candidate port{"s" if count != 1 else ""}, {granted} with Android USB access.')
+    if not rows:
+        print('No candidate serial ports. Check the OTG adapter, data cable, and board power.')
+    elif not granted:
+        print('In USB Serial Bridge, select Request USB access, allow the system prompt, then select Enable port.')
+    else:
+        print('Select Enable port for the desired device in USB Serial Bridge, then run usb-serial open.')
+    print('No port was opened; service readiness, port availability, and device I/O are not verified.')
+    return 0 if granted else 1
 
 
 @contextmanager

@@ -35,10 +35,12 @@ To make Zephyr USB a one-command shortcut, install the optional wrapper from the
 
 ```sh
 test ! -e "$PREFIX/bin/zephyr-shell" && install -m 0700 integrations/zephyr/zephyr-shell "$PREFIX/bin/zephyr-shell"
-zephyr-shell usb
+zephyr-shell        # USB; zephyr-shell usb is equivalent
+zephyr-shell list   # show candidate USB serial ports
+zephyr-shell doctor # check USB setup without sending data
 ```
 
-The shortcut just selects wake-and-escape mode. It does not add a Zephyr-specific USB protocol to the broker and does not handle Wi-Fi or credentials.
+On USB the shortcut selects wake-and-escape mode; it does not add a Zephyr-specific protocol to the broker. `zephyr-shell wifi` is optional: it runs a separately installed and configured `zephyr-lan` executable. This repository does not provide that LAN client or manage its credentials. The wrapper never switches transports on its own.
 
 Termux's command-line processes need an app-UID Binder bootstrap and locally installed, non-secret package identity metadata. See the client setup instructions; the default interactive Android USB path does not depend on ADB running. Standard Android apps can use the provider and Binder contract directly without the Termux launcher. See [the protocol](docs/binder-v1.md) and `examples/`.
 

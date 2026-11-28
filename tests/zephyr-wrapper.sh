@@ -14,8 +14,31 @@ export PATH="$fixture:$PATH"
 result=$(sh "$root/integrations/zephyr/zephyr-shell" usb --device '/dev/example port' --port 2)
 expected=$(printf '<%s>\n' open --wake --escape --device '/dev/example port' --port 2)
 [ "$result" = "$expected" ]
+wrapper="$root/integrations/zephyr/zephyr-shell"
+shell=$(command -v sh)
+if [ "$(sh "$wrapper")" != "$(printf '<%s>\n' open --wake --escape)" ]; then
+    printf '%s\n' 'No-argument launch must select USB without a prompt' >&2
+    exit 1
+fi
+[ "$(sh "$wrapper" list)" = '<list>' ]
+[ "$(sh "$wrapper" doctor)" = '<doctor>' ]
+sh "$wrapper" --help >"$fixture/help"
+grep -F 'zephyr-shell doctor' "$fixture/help" >/dev/null
+grep -F 'zephyr-shell wifi' "$fixture/help" >/dev/null
+if PATH="$fixture" "$shell" "$wrapper" wifi >"$fixture/missing" 2>&1; then
+    printf '%s\n' 'An unconfigured Wi-Fi client must not fall back to USB' >&2
+    exit 1
+fi
+grep -F 'zephyr-lan' "$fixture/missing" >/dev/null
+cat > "$fixture/zephyr-lan" <<'MOCK'
+#!/bin/sh
+printf '<LAN:%s>\n' "$@"
+MOCK
+chmod +x "$fixture/zephyr-lan"
+result=$(sh "$wrapper" wifi --command 'board ping smoke test')
+[ "$result" = "$(printf '<LAN:%s>\n' --command 'board ping smoke test')" ]
 if sh "$root/integrations/zephyr/zephyr-shell" unused >"$fixture/rejected" 2>&1; then
     printf '%s\n' 'Unknown operation incorrectly accepted' >&2
     exit 1
 fi
-printf '%s\n' 'PASS: Zephyr wrapper selects wake and escape and preserves explicit port arguments.'
+printf '%s\n' 'PASS: Zephyr launch, help, list, doctor, missing Wi-Fi client, and exact argument forwarding.'

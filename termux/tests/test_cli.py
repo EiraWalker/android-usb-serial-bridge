@@ -2,10 +2,13 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import stat
+import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -46,6 +49,55 @@ class Commands(unittest.TestCase):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
                 cli.parse_args(args)
             self.assertEqual(err.exception.code, 2)
+
+
+class Doctor(unittest.TestCase):
+    HEADER = 'DEVICE\tPORT\tVID:PID\tUSB-GRANTED\tLABEL\n'
+
+    def run_doctor(self, returncode, stdout='', stderr=''):
+        owned = SimpleNamespace(st_mode=stat.S_IFREG | 0o400, st_uid=10996)
+        result = subprocess.CompletedProcess(['app_process'], returncode, stdout, stderr)
+        with patch.object(cli, 'installed_uid', return_value=10997), \
+             patch.object(cli.os, 'geteuid', return_value=10996, create=True), \
+             patch.object(Path, 'lstat', return_value=owned), \
+             patch.object(cli.subprocess, 'run', return_value=result) as runner, \
+             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = cli.main(['doctor'])
+        self.assertEqual(runner.call_args.args[0][-2:], ['10997', 'list'])
+        self.assertTrue(runner.call_args.kwargs['capture_output'])
+        self.assertEqual(runner.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_no_ports_explains_usb_host_connection(self):
+        code, out, _ = self.run_doctor(0, self.HEADER)
+        self.assertEqual(code, 1)
+        self.assertIn('No candidate serial ports', out)
+        self.assertIn('OTG', out)
+
+    def test_ungranted_port_explains_both_android_steps(self):
+        code, out, _ = self.run_doctor(0, self.HEADER + '/dev/bus/usb/001/002\t0\t303a:1001\tno\tUSB\n')
+        self.assertEqual(code, 1)
+        self.assertIn('Request USB access', out)
+        self.assertIn('Enable port', out)
+
+    def test_granted_port_does_not_claim_the_stream_is_open(self):
+        code, out, _ = self.run_doctor(0, self.HEADER + '/dev/bus/usb/001/002\t0\t303a:1001\tyes\tUSB\n')
+        self.assertEqual(code, 0)
+        self.assertIn('1 candidate port', out)
+        self.assertIn('No port was opened', out)
+        self.assertIn('not verified', out)
+
+    def test_broker_error_surfaces_recovery_without_claiming_success(self):
+        code, out, err = self.run_doctor(1, stderr='usb-serial: Approve Termux in USB Serial Bridge, then retry.\n')
+        self.assertEqual(code, 1)
+        self.assertNotIn('Broker reachable', out)
+        self.assertIn('Approve Termux', err)
+
+    def test_malformed_rows_do_not_claim_a_healthy_broker_list(self):
+        code, out, err = self.run_doctor(0, self.HEADER + 'malformed row\n')
+        self.assertEqual(code, 1)
+        self.assertNotIn('Broker reachable', out)
+        self.assertIn('unrecognized', err)
 
 
 class Metadata(unittest.TestCase):

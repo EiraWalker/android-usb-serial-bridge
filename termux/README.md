@@ -38,12 +38,15 @@ Keep all three files in the private Termux directory, not shared storage. Refres
 
 ```sh
 usb-serial list
+usb-serial doctor
 usb-serial open
 usb-serial open --device '<name from list>' --port 1 --baud 9600
 usb-serial open --wake --escape       # e.g. a Zephyr Shell expecting Enter
 ```
 
 `list` prints one row per port. The `DEVICE` column is the attachment name, not the friendly label; quote it when passing it to `--device` (use `--device='...'` if it begins with `-`). Attachment names can change after unplugging. The port defaults to `0`, and the baud rate defaults to `115200` (`8N1`). Without `--device` the CLI selects the sole attached supported serial device; it refuses to choose among multiple devices.
+
+`doctor` checks whether Termux can reach the broker, which candidate ports Android exposes, and whether any has Android USB permission. It never opens a port, changes permission, or sends bytes. Exit `0` means at least one candidate has Android USB permission; it does not verify that the service is enabled, that a port is free, or that the device responds.
 
 `open` relays raw bytes between stdin/stdout and the descriptor. There is no ready byte, line conversion, or command parsing. By default every input byte is sent and nothing is injected. `--wake` prepends one carriage return (`0x0d`) after success. For interactive use, add `--escape` to make **Ctrl+]** exit locally instead of transmitting `0x1d`. If stdin is a terminal, the launcher sets raw mode and restores it on exit. For a scripted request/reply, keep stdin open until the expected reply arrives: either side reaching EOF ends the session. Avoid sending untrusted serial output straight to a terminal; the stream is not filtered.
 
