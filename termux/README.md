@@ -50,4 +50,6 @@ usb-serial open --wake --escape       # e.g. a Zephyr Shell expecting Enter
 
 `open` relays raw bytes between stdin/stdout and the descriptor. There is no ready byte, line conversion, or command parsing. By default every input byte is sent and nothing is injected. `--wake` prepends one carriage return (`0x0d`) after success. For interactive use, add `--escape` to make **Ctrl+]** exit locally instead of transmitting `0x1d`. If stdin is a terminal, the launcher sets raw mode and restores it on exit. For a scripted request/reply, keep stdin open until the expected reply arrives: either side reaching EOF ends the session. Avoid sending untrusted serial output straight to a terminal; the stream is not filtered.
 
+For interactive Zephyr USB, use a real Termux terminal. Both Backspace byte conventions (BS and DEL) reach the board unchanged; the board edits the line and Termux renders its ANSI cursor/erase sequences. Do not pipe the interactive stream through a filter that prints control bytes as text.
+
 If Android or an OEM stops the background service, reopen USB Serial Bridge, request USB access again if needed, and select **Enable port**. If a fresh service still doesn't answer, check Termux approval and the installed UID. Some builds restrict the hidden `app_process` bootstrap; a regular Android client can use the public provider route instead.

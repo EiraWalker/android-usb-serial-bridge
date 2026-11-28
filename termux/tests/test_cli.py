@@ -111,6 +111,34 @@ class Metadata(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'posix', 'requires a POSIX controlling terminal')
 class Terminal(unittest.TestCase):
+    def test_raw_tty_preserves_backspace_repaint_line_endings_and_utf8(self):
+        if sys.platform == 'win32':
+            self.skipTest('requires a POSIX pseudoterminal')
+            return
+        import select
+        import termios
+
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        before = termios.tcgetattr(terminal)
+
+        def receive(fd, size):
+            data = bytearray()
+            while len(data) < size:
+                self.assertTrue(select.select([fd], [], [], 2)[0], 'PTY stalled')
+                data.extend(os.read(fd, size - len(data)))
+            return bytes(data)
+
+        keys = b'X\x08Q\x7f\r'
+        display = b'\x1b[1D\x1b[J\r\n' + '中'.encode('utf-8')
+        with cli.raw_terminal(terminal, escape=True):
+            os.write(master, keys)
+            self.assertEqual(receive(terminal, len(keys)), keys)
+            os.write(terminal, display)
+            self.assertEqual(receive(master, len(display)), display)
+        self.assertEqual(termios.tcgetattr(terminal), before)
+
     def test_escape_interrupts_a_blocked_process_and_restores_the_terminal(self):
         if sys.platform == 'win32':
             self.skipTest('requires a POSIX controlling terminal')
