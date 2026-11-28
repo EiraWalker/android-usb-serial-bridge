@@ -11,13 +11,13 @@ printf '<%s>\n' "$@"
 MOCK
 chmod +x "$fixture/usb-serial"
 export PATH="$fixture:$PATH"
-result=$(sh "$root/integrations/zephyr/zephyr-shell" usb --device '/dev/example port' --port 2)
-expected=$(printf '<%s>\n' open --wake --escape --device '/dev/example port' --port 2)
+result=$(sh "$root/integrations/zephyr/zephyr-shell" usb --device '/dev/example port' --port 2 --baud 9600 --wake)
+expected=$(printf '<%s>\n' open --miniterm --escape --device '/dev/example port' --port 2 --baud 9600 --wake)
 [ "$result" = "$expected" ]
 wrapper="$root/integrations/zephyr/zephyr-shell"
 shell=$(command -v sh)
-if [ "$(sh "$wrapper")" != "$(printf '<%s>\n' open --wake --escape)" ]; then
-    printf '%s\n' 'No-argument launch must select USB without a prompt' >&2
+if [ "$(sh "$wrapper")" != "$(printf '<%s>\n' open --miniterm --escape)" ]; then
+    printf '%s\n' 'No-argument launch must select interactive USB without wake bytes' >&2
     exit 1
 fi
 [ "$(sh "$wrapper" list)" = '<list>' ]

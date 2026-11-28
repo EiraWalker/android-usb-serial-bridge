@@ -39,7 +39,7 @@ public final class TermuxBridge {
             if (stream != null) {
                 FileDescriptor fd = stream.getFileDescriptor();
                 SerialStream.relay(new FileInputStream(FileDescriptor.in), new FileOutputStream(FileDescriptor.out),
-                        new FileInputStream(fd), new FileOutputStream(fd), Boolean.parseBoolean(args[5]));
+                        new FileInputStream(fd), new FileOutputStream(fd), Boolean.parseBoolean(args[5]), args.length == 7);
             }
         } catch (BridgeFailure failure) {
             fail(failure.getMessage());
@@ -57,7 +57,8 @@ public final class TermuxBridge {
 
     private static ParcelFileDescriptor start(String[] args) throws Exception {
         boolean listing = args.length == 2 && "list".equals(args[1]);
-        if (!listing && (args.length != 6 || !"open".equals(args[1])
+        boolean openShape = args.length == 6 || (args.length == 7 && "miniterm".equals(args[6]));
+        if (!listing && (!openShape || !"open".equals(args[1])
                 || !("true".equals(args[5]) || "false".equals(args[5])))) {
             throw new BridgeFailure("Invalid launcher arguments. Run usb-serial --help.");
         }

@@ -49,6 +49,8 @@ def parse_args(argv):
                          help='serial baud rate, 8N1 (default: %(default)s)')
     opening.add_argument('--wake', action='store_true', help='send one CR byte after opening')
     opening.add_argument('--escape', action='store_true', help='exit on Ctrl+] (interactive terminal only)')
+    opening.add_argument('--miniterm', action='store_true',
+                         help='send LF for Enter and BS for Backspace; keep output direct (terminal only)')
     return parser.parse_args(argv)
 
 
@@ -57,6 +59,8 @@ def bridge_args(options, uid):
     if options.command == 'open':
         args += [options.device or '', str(options.port), str(options.baud),
                  'true' if options.wake else 'false']
+        if options.miniterm:
+            args.append('miniterm')
     return args
 
 
@@ -145,18 +149,28 @@ def raw_terminal(terminal, escape):
     import tty
 
     before = termios.tcgetattr(terminal)
+    settings = [*before[:6], before[6][:]]
+    if hasattr(tty, 'cfmakeraw'):
+        tty.cfmakeraw(settings)
+    else:  # Python 3.11 has setraw, but no way to prepare attributes without applying them.
+        settings[0] &= ~(termios.IGNBRK | termios.BRKINT | termios.IGNPAR | termios.PARMRK |
+                         termios.INPCK | termios.ISTRIP | termios.INLCR | termios.IGNCR | termios.ICRNL |
+                         termios.IXON | termios.IXANY | termios.IXOFF)
+        settings[1] &= ~termios.OPOST
+        settings[2] = (settings[2] & ~(termios.CSIZE | termios.PARENB)) | termios.CS8
+        settings[3] &= ~(termios.ECHO | termios.ECHONL | termios.ICANON | termios.IEXTEN | termios.ISIG)
+        settings[6][termios.VMIN] = 1
+        settings[6][termios.VTIME] = 0
+    if escape:
+        # Let the terminal interrupt the foreground process group even if serial writes block.
+        disabled = bytes([os.fpathconf(terminal, 'PC_VDISABLE')])
+        settings[3] |= termios.ISIG
+        settings[6][termios.VINTR] = b'\x1d'
+        settings[6][termios.VQUIT] = disabled
+        settings[6][termios.VSUSP] = disabled
     try:
-        tty.setraw(terminal, termios.TCSANOW)
-        if escape:
-            # Let the terminal driver interrupt the foreground process group even when
-            # the serial writer is blocked. No byte scanning is needed in the Java relay.
-            settings = termios.tcgetattr(terminal)
-            disabled = os.fpathconf(terminal, 'PC_VDISABLE')
-            settings[3] |= termios.ISIG
-            settings[6][termios.VINTR] = b'\x1d'
-            settings[6][termios.VQUIT] = bytes([disabled])
-            settings[6][termios.VSUSP] = bytes([disabled])
-            termios.tcsetattr(terminal, termios.TCSANOW, settings)
+        # Install raw mode and the escape key together without flushing queued input.
+        termios.tcsetattr(terminal, termios.TCSANOW, settings)
         yield
     finally:
         termios.tcsetattr(terminal, termios.TCSANOW, before)
@@ -169,9 +183,11 @@ def interrupted(signum, _frame):
 def main(argv=None):
     options = parse_args(argv)
     escape = options.command == 'open' and options.escape
-    if escape and not sys.stdin.isatty():
-        print('usb-serial: --escape requires a terminal on stdin.', file=sys.stderr)
-        return 2
+    if options.command == 'open' and not sys.stdin.isatty():
+        option = '--miniterm' if options.miniterm else '--escape' if escape else None
+        if option:
+            print(f'usb-serial: {option} requires a terminal on stdin.', file=sys.stderr)
+            return 2
     signal.signal(signal.SIGTERM, interrupted)
     if hasattr(signal, 'SIGHUP'):
         signal.signal(signal.SIGHUP, interrupted)

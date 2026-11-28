@@ -41,15 +41,19 @@ usb-serial list
 usb-serial doctor
 usb-serial open
 usb-serial open --device '<name from list>' --port 1 --baud 9600
-usb-serial open --wake --escape       # e.g. a Zephyr Shell expecting Enter
+usb-serial open --miniterm --escape   # interactive LF Enter, direct output, Ctrl+] to exit
 ```
 
 `list` prints one row per port. The `DEVICE` column is the attachment name, not the friendly label; quote it when passing it to `--device` (use `--device='...'` if it begins with `-`). Attachment names can change after unplugging. The port defaults to `0`, and the baud rate defaults to `115200` (`8N1`). Without `--device` the CLI selects the sole attached supported serial device; it refuses to choose among multiple devices.
 
+The attachment name identifies an Android USB host device. It is not a Linux serial tty: the Termux client uses the Binder stream even when Android doesn't give Termux an accessible `/dev/tty*` node.
+
 `doctor` checks whether Termux can reach the broker, which candidate ports Android exposes, and whether any has Android USB permission. It never opens a port, changes permission, or sends bytes. Exit `0` means at least one candidate has Android USB permission; it does not verify that the service is enabled, that a port is free, or that the device responds.
 
-`open` relays raw bytes between stdin/stdout and the descriptor. There is no ready byte, line conversion, or command parsing. By default every input byte is sent and nothing is injected. `--wake` prepends one carriage return (`0x0d`) after success. For interactive use, add `--escape` to make **Ctrl+]** exit locally instead of transmitting `0x1d`. If stdin is a terminal, the launcher sets raw mode and restores it on exit. For a scripted request/reply, keep stdin open until the expected reply arrives: either side reaching EOF ends the session. Avoid sending untrusted serial output straight to a terminal; the stream is not filtered.
+Plain `open` relays raw bytes between stdin/stdout and the descriptor, without a ready byte, line conversion, or command parsing. `--wake` explicitly prepends one carriage return (`0x0d`) after opening. For a scripted request/reply, keep stdin open until the expected reply arrives: either side reaching EOF ends the session.
 
-For interactive Zephyr USB, use a real Termux terminal. Both Backspace byte conventions (BS and DEL) reach the board unchanged; the board edits the line and Termux renders its ANSI cursor/erase sequences. Do not pipe the interactive stream through a filter that prints control bytes as text.
+For a real Termux terminal, `--miniterm` matches the keyboard behavior of pySerial miniterm's direct/LF mode: Enter sends LF (`0x0a`) and Backspace sends BS (`0x08`) even if Termux emits DEL (`0x7f`). A PTY supplies bytes rather than key events, so this also maps literal CR and DEL in pasted input. Received bytes, including ANSI cursor/erase, CR/LF, and UTF-8, are passed through without decoding or local echo. The board edits its own line. Avoid connecting untrusted serial output directly to a terminal.
+
+`--escape` independently makes **Ctrl+]** exit locally instead of sending `0x1d`. Both options require a terminal on stdin. The launcher sets raw mode and restores it on exit; there is no miniterm settings menu. Use plain `open` for literal CR, DEL or Ctrl+] bytes, and press Enter yourself after opening unless you explicitly need `--wake`.
 
 If Android or an OEM stops the background service, reopen USB Serial Bridge, request USB access again if needed, and select **Enable port**. If a fresh service still doesn't answer, check Termux approval and the installed UID. Some builds restrict the hidden `app_process` bootstrap; a regular Android client can use the public provider route instead.

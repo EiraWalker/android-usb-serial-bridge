@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -41,6 +42,19 @@ class Commands(unittest.TestCase):
             self.assertEqual(cli.main(['open', '--escape']), 2)
         metadata.assert_not_called()
         self.assertIn('requires a terminal', error.getvalue())
+
+    def test_miniterm_selects_local_keyboard_mode_without_enabling_wake(self):
+        actual = cli.bridge_args(cli.parse_args([
+            'open', '--miniterm', '--escape', '--device', '/dev/bus/usb/010/011', '--port', '1', '--baud', '9600',
+        ]), 10997)
+        self.assertEqual(actual, ['10997', 'open', '/dev/bus/usb/010/011', '1', '9600', 'false', 'miniterm'])
+
+    def test_miniterm_requires_a_terminal_before_reading_metadata(self):
+        with patch.object(cli.sys.stdin, 'isatty', return_value=False), \
+                patch.object(cli, 'installed_uid') as metadata, redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(cli.main(['open', '--miniterm']), 2)
+        metadata.assert_not_called()
+        self.assertIn('--miniterm requires a terminal', error.getvalue())
 
     def test_invalid_parameters_do_not_reach_the_bridge(self):
         for args in ([], ['list', '--wake'], ['open', '--ba', '9600'],
@@ -113,8 +127,7 @@ class Metadata(unittest.TestCase):
 class Terminal(unittest.TestCase):
     def test_raw_tty_preserves_backspace_repaint_line_endings_and_utf8(self):
         if sys.platform == 'win32':
-            self.skipTest('requires a POSIX pseudoterminal')
-            return
+            return  # The class is skipped on Windows; narrow the platform for type checkers.
         import select
         import termios
 
@@ -130,49 +143,78 @@ class Terminal(unittest.TestCase):
                 data.extend(os.read(fd, size - len(data)))
             return bytes(data)
 
-        keys = b'X\x08Q\x7f\r'
+        keys = b'X\x08Q\x7f\r\x03\x1c\x1a\x11\x13\x04\x1b[3~'
         display = b'\x1b[1D\x1b[J\r\n' + '中'.encode('utf-8')
-        with cli.raw_terminal(terminal, escape=True):
-            os.write(master, keys)
-            self.assertEqual(receive(terminal, len(keys)), keys)
-            os.write(terminal, display)
-            self.assertEqual(receive(master, len(display)), display)
-        self.assertEqual(termios.tcgetattr(terminal), before)
+        for escape in (False, True):
+            with self.subTest(escape=escape), cli.raw_terminal(terminal, escape=escape):
+                sent = keys if escape else keys + b'\x1d'
+                os.write(master, sent)
+                self.assertEqual(receive(terminal, len(sent)), sent)
+                self.assertFalse(select.select([master], [], [], 0)[0], 'keystrokes echoed locally')
+                os.write(terminal, display)
+                self.assertEqual(receive(master, len(display)), display)
+            self.assertEqual(termios.tcgetattr(terminal), before)
 
-    def test_escape_interrupts_a_blocked_process_and_restores_the_terminal(self):
+    def test_miniterm_escape_stops_blocked_helper_and_restores_terminal(self):
         if sys.platform == 'win32':
-            self.skipTest('requires a POSIX controlling terminal')
             return
+        import errno
         import pty
         import select
         import signal
         import termios
 
-        child, fd = pty.fork()
-        if child == 0:
-            before = termios.tcgetattr(0)
+        with tempfile.TemporaryDirectory() as isolated:
+            root = Path(isolated)
+            jar = root / 'usb-serial-binder.jar'
+            jar.touch(mode=0o400)
+            helper = root / 'app_process'
+            helper.write_text(f'#!{sys.executable}\n' + '''import os, signal, sys
+assert sys.argv[-5:] == ['', '0', '115200', 'false', 'miniterm']
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.write(1, b'\\x1b[2Kready\\r\\n')
+signal.pause()
+''', encoding='utf-8')
+            helper.chmod(0o700)
+            child, fd = pty.fork()
+            if child == 0:
+                before = termios.tcgetattr(0)
+                try:
+                    with patch.object(cli, 'installed_uid', return_value=10997), \
+                         patch.object(cli, 'ROOT', root), patch.object(cli, 'APP_PROCESS', str(helper)):
+                        code = cli.main(['open', '--miniterm', '--escape'])
+                except BaseException:
+                    os._exit(2)
+                os._exit(0 if code == 0 and termios.tcgetattr(0) == before else 1)
             try:
-                with cli.raw_terminal(0, escape=True):
-                    os.write(1, b'ready')
-                    signal.pause()
-            except KeyboardInterrupt:
-                os._exit(0 if termios.tcgetattr(0) == before else 1)
-            except BaseException:
-                os._exit(2)
-            os._exit(3)
-        try:
-            self.assertTrue(select.select([fd], [], [], 3)[0], 'PTY client did not start')
-            self.assertEqual(os.read(fd, 64), b'ready')
-            os.write(fd, b'\x1d')
-            self.assertTrue(select.select([fd], [], [], 3)[0], 'Ctrl+] did not interrupt blocked client')
-            _, status = os.waitpid(child, 0)
-            child = None
-            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
-        finally:
-            if child is not None:
-                os.kill(child, signal.SIGKILL)
-                os.waitpid(child, 0)
-            os.close(fd)
+                display = b'\x1b[2Kready\r\n'
+                received = b''
+                while len(received) < len(display):
+                    self.assertTrue(select.select([fd], [], [], 3)[0], 'PTY helper did not start')
+                    chunk = os.read(fd, len(display) - len(received))
+                    self.assertTrue(chunk, 'PTY helper exited prematurely')
+                    received += chunk
+                self.assertEqual(received, display)
+                os.write(fd, b'\x1d')
+                self.assertTrue(select.select([fd], [], [], 3)[0], 'Ctrl+] did not interrupt blocked helper')
+                try:
+                    remaining = os.read(fd, 64)
+                except OSError as failure:
+                    if failure.errno != errno.EIO:  # Linux PTY EOF
+                        raise
+                    remaining = b''
+                self.assertEqual(remaining, b'', 'local exit printed or echoed bytes')
+                _, status = os.waitpid(child, 0)
+                child = None
+                self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            finally:
+                if child is not None:
+                    try:
+                        os.killpg(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.waitpid(child, 0)
+                os.close(fd)
 
 
 if __name__ == '__main__':

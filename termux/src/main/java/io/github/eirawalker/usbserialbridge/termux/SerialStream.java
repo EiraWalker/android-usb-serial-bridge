@@ -12,7 +12,7 @@ final class SerialStream {
     private SerialStream() { }
 
     static void relay(InputStream stdin, OutputStream stdout, InputStream boardIn,
-                      OutputStream boardOut, boolean wake) throws IOException, InterruptedException {
+                      OutputStream boardOut, boolean wake, boolean miniterm) throws IOException, InterruptedException {
         if (wake) {
             boardOut.write('\r');
             boardOut.flush();
@@ -26,7 +26,7 @@ final class SerialStream {
         });
         try {
             ExecutorCompletionService<Void> result = new ExecutorCompletionService<>(workers);
-            result.submit(() -> { copy(stdin, boardOut); return null; });
+            result.submit(() -> { copy(stdin, boardOut, miniterm); return null; });
             result.submit(() -> { copy(boardIn, stdout); return null; });
             result.take().get();
         } catch (ExecutionException failure) {
@@ -37,9 +37,21 @@ final class SerialStream {
     }
 
     static void copy(InputStream source, OutputStream sink) throws IOException {
+        copy(source, sink, false);
+    }
+
+    private static void copy(InputStream source, OutputStream sink, boolean miniterm) throws IOException {
         byte[] buffer = new byte[4096];
         for (int count; (count = source.read(buffer)) != -1; ) {
             if (count == 0) continue;
+            if (miniterm) {
+                // Termux supplies bytes, not key events. Match pySerial miniterm's LF Enter
+                // and POSIX Backspace before writing to the board; never touch board output.
+                for (int i = 0; i < count; i++) {
+                    if (buffer[i] == '\r') buffer[i] = '\n';
+                    else if (buffer[i] == 0x7f) buffer[i] = '\b';
+                }
+            }
             sink.write(buffer, 0, count);
             sink.flush();
         }

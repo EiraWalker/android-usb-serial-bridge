@@ -4,7 +4,7 @@ set -eu
 usage() {
     printf '%s\n' 'Usage:' \
         '  zephyr-shell                    Open USB shell' \
-        '  zephyr-shell usb [open options]  Select USB explicitly; Ctrl+] exits' \
+        '  zephyr-shell usb [open options]  Use LF Enter and direct output; Ctrl+] exits' \
         '  zephyr-shell list               List USB serial ports' \
         '  zephyr-shell doctor             Check USB setup without opening a port' \
         '  zephyr-shell wifi [LAN options]  Use a separately configured zephyr-lan client'
@@ -13,7 +13,7 @@ usage() {
 action=${1-usb}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$action" in
-    usb) exec usb-serial open --wake --escape "$@" ;;
+    usb) exec usb-serial open --miniterm --escape "$@" ;;
     list|doctor) exec usb-serial "$action" "$@" ;;
     wifi)
         if ! command -v zephyr-lan >/dev/null 2>&1; then

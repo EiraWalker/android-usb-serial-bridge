@@ -29,7 +29,7 @@ usb-serial list
 usb-serial open --baud 115200
 ```
 
-For a Zephyr Shell with a console that expects an initial Enter, use `usb-serial open --baud 115200 --wake --escape`. If more than one port is available, select the exact device name and port index from `list`. With `--escape`, use `Ctrl+]` to end the interactive session; in raw mode that byte goes to the board.
+For interactive use like `pyserial-miniterm … --filter direct --eol LF`, run `usb-serial open --miniterm --escape`. Enter sends LF, Backspace sends BS, and the terminal renders the board's ANSI sequences without local echo. Ctrl+] exits locally. If more than one device is attached, select the exact device name and port index from `list` with `--device` and `--port`. Plain `usb-serial open` remains byte-exact.
 
 To make Zephyr USB a one-command shortcut, install the optional wrapper from the checkout into an unused path in Termux:
 
@@ -40,7 +40,7 @@ zephyr-shell list   # show candidate USB serial ports
 zephyr-shell doctor # check USB setup without sending data
 ```
 
-On USB the shortcut selects wake-and-escape mode; it does not add a Zephyr-specific protocol to the broker. `zephyr-shell wifi` is optional: it runs a separately installed and configured `zephyr-lan` executable. This repository does not provide that LAN client or manage its credentials. The wrapper never switches transports on its own.
+On USB the shortcut selects the interactive mode above. It sends no startup bytes; press Enter if the board is waiting for input, or use `zephyr-shell usb --wake` if the board specifically expects a startup CR. `zephyr-shell wifi` is optional: it runs a separately installed and configured `zephyr-lan` executable. This repository does not provide that LAN client or manage its credentials. The wrapper never switches transports on its own.
 
 Termux's command-line processes need an app-UID Binder bootstrap and locally installed, non-secret package identity metadata. See the client setup instructions; the default interactive Android USB path does not depend on ADB running. Standard Android apps can use the provider and Binder contract directly without the Termux launcher. See [the protocol](docs/binder-v1.md) and `examples/`.
 
