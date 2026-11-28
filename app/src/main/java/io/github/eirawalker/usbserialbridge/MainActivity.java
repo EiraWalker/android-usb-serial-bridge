@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -24,6 +26,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -51,8 +54,11 @@ public final class MainActivity extends Activity {
     private List<PortRow> renderedPorts;
     private boolean renderedRequestPending;
     private boolean renderedStarting;
+    private TermuxStep renderedTermuxStep;
     private TextView bridgeStatus;
+    private TextView nextStep;
     private TextView message;
+    private Button approveTermuxButton;
     private Button stopButton;
     private Button notificationsButton;
     private LinearLayout portsView;
@@ -140,33 +146,38 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
 
         heading(content, "USB Serial Bridge", 26, 0);
-        bridgeStatus = text(content, "", 16);
-        stopButton = action(content, "Stop bridge", this::stopBridge);
+        bridgeStatus = heading(content, "", 20, 6);
+        bridgeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        nextStep = text(content, "", 15);
         message = text(content, "", 15);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         message.setVisibility(View.GONE);
+        approveTermuxButton = action(content, "Approve Termux (" + TERMUX + ")", () -> approvePackage(TERMUX));
+        approveTermuxButton.setVisibility(View.GONE);
 
         heading(content, "USB serial ports", 20, 14);
-        text(content, "Allow USB access for the attachment in the Android dialog, then enable each port you want to share."
-                + " Android's USB grant is for this bridge app; it does not approve any client app.", 15);
-        action(content, "Refresh ports", this::refreshPorts);
         portsView = column();
         content.addView(portsView);
+        stopButton = action(content, "Stop bridge", this::stopBridge);
+        stopButton.setVisibility(View.GONE);
+        action(content, "Refresh ports", this::refreshPorts);
 
         heading(content, "Approved client apps", 20, 14);
-        text(content, "Approve an installed app by its exact package name. If several apps share an"
-                + " Android UID, each one must be approved separately before any can connect.", 15);
+        text(content, "Android USB access does not approve a client app. Approve an installed app by its exact"
+                + " package name. If apps share an Android UID, each must be approved before any can connect.", 15);
         packageInput = new EditText(this);
         packageInput.setSingleLine(true);
         packageInput.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         packageInput.setHint("Exact package name (e.g. com.termux)");
         content.addView(packageInput);
-        action(content, "Use Termux (com.termux)", () -> {
+        action(content, "Fill in Termux package", () -> {
             packageInput.setText(TERMUX);
             packageInput.setSelection(TERMUX.length());
         });
-        action(content, "Approve package", this::approvePackage);
+        action(content, "Approve package", () -> {
+            if (approvePackage(packageInput.getText().toString())) packageInput.setText("");
+        });
         approvalsView = column();
         content.addView(approvalsView);
         text(content, "An approved app can copy or pass an open serial-stream file descriptor to"
@@ -204,25 +215,25 @@ public final class MainActivity extends Activity {
                 startingPort = null;
             }
         }
-        bridgeStatus.setText(running && selected ? "Bridge running"
-                : selected ? "Bridge starting..." : running ? "Bridge stopping..." : "Bridge stopped");
-        stopButton.setEnabled(running || selected);
+        boolean waiting = pending != null;
+        TermuxStep termux = running && selected && !waiting ? termuxStep() : TermuxStep.HIDDEN;
+        updateBridgeStatus(ports, running, selected, termux);
+        approveTermuxButton.setVisibility(termux == TermuxStep.APPROVE ? View.VISIBLE : View.GONE);
+        stopButton.setVisibility(running || selected ? View.VISIBLE : View.GONE);
 
         List<PortRow> rows = new ArrayList<>(ports.size());
         for (UsbCatalog.Port port : ports) {
             rows.add(new PortRow(port, state.isEnabled(port)));
         }
-        boolean waiting = pending != null;
-        if (waiting == renderedRequestPending && starting == renderedStarting && sameRows(renderedPorts, rows)) {
+        if (waiting == renderedRequestPending && starting == renderedStarting && termux == renderedTermuxStep
+                && sameRows(renderedPorts, rows)) {
             return;
         }
         renderedPorts = rows;
         renderedRequestPending = waiting;
         renderedStarting = starting;
+        renderedTermuxStep = termux;
         portsView.removeAllViews();
-        if (rows.isEmpty()) {
-            text(portsView, "No supported USB serial ports attached.", 15);
-        }
         String previousAttachment = null;
         for (PortRow row : rows) {
             UsbCatalog.Port port = row.port;
@@ -240,12 +251,82 @@ public final class MainActivity extends Activity {
             }
             heading(portsView, "Port " + port.index, 15, 6);
             text(portsView, !row.enabled ? "Port disabled" : running ? "Port enabled" : "Starting...", 15);
+            if (running && row.enabled && port.granted && termux == TermuxStep.COPY) {
+                Button copy = action(portsView, "Copy Termux command", () -> copyTermuxCommand(port));
+                copy.setContentDescription("Copy Termux command for " + portName(port));
+            }
             if (row.enabled || port.granted) {
                 String label = row.enabled ? "Disable port" : "Enable port";
                 Button toggle = action(portsView, label, row.enabled ? () -> disablePort(port) : () -> enablePort(port));
                 toggle.setContentDescription(label + " " + port.index + " of " + port.label + " at " + attachment);
                 toggle.setEnabled(!starting);
             }
+        }
+    }
+
+    private void updateBridgeStatus(List<UsbCatalog.Port> ports, boolean running, boolean selected, TermuxStep termux) {
+        String status;
+        String step;
+        if (ports.isEmpty()) {
+            status = "Connect a USB serial device";
+            step = "Use a data-capable cable or USB host adapter. Only supported serial ports appear below.";
+        } else if (pending != null) {
+            status = "Waiting for USB access";
+            step = "Respond to Android's USB permission dialog. This grants access to the bridge, not to client apps.";
+        } else if (selected && !running) {
+            status = "Bridge starting...";
+            step = "Wait for the port to be ready before connecting from a client app.";
+        } else if (selected) {
+            status = "Ready to share";
+            step = termux.guidance;
+        } else if (ports.stream().anyMatch(port -> port.granted)) {
+            status = "Port not enabled";
+            step = "Tap Enable port on the port you want to share.";
+        } else {
+            status = "USB access needed";
+            step = "Tap Request USB access on the device you want to share.";
+        }
+        if (!status.contentEquals(bridgeStatus.getText())) bridgeStatus.setText(status);
+        if (!step.contentEquals(nextStep.getText())) nextStep.setText(step);
+    }
+
+    private TermuxStep termuxStep() {
+        int uid;
+        try {
+            uid = getPackageManager().getPackageUid(TERMUX, 0);
+        } catch (PackageManager.NameNotFoundException | SecurityException unavailable) {
+            return TermuxStep.INSTALL;
+        }
+        switch (state.approvalStatus(TERMUX)) {
+            case APPROVED:
+                return state.permits(uid) ? TermuxStep.COPY : TermuxStep.UID_BLOCKED;
+            case REVOCATION_PENDING:
+                return TermuxStep.RETRY_REVOCATION;
+            default:
+                return TermuxStep.APPROVE;
+        }
+    }
+
+    private void copyTermuxCommand(UsbCatalog.Port shownPort) {
+        if (!resumed) return;
+        UsbCatalog.Port port = findPort(state.ports(), shownPort);
+        if (port == null || !port.granted || !state.isRunning() || !state.isEnabled(port)
+                || termuxStep() != TermuxStep.COPY) {
+            showMessage("The port or Termux approval changed. Check the current status and try again.");
+            refreshPorts();
+            return;
+        }
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) {
+            showMessage("Clipboard unavailable. In Termux, run usb-serial list to find the port.");
+            return;
+        }
+        String attachment = port.device.getDeviceName().replace("'", "'\\''");
+        String command = "usb-serial open --device='" + attachment + "' --port " + port.index + " --escape";
+        clipboard.setPrimaryClip(ClipData.newPlainText("Termux serial command", command));
+        message.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, "Termux command copied", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -266,7 +347,7 @@ public final class MainActivity extends Activity {
             pending = new UsbRequest(port, id, callback);
             try {
                 usbManager.requestPermission(port.device, callback);
-                showMessage("Waiting for Android's USB permission dialog...");
+                message.setVisibility(View.GONE);
             } catch (RuntimeException e) {
                 clearUsbRequest();
                 showMessage("Android could not request USB access. Reconnect the device and retry.");
@@ -285,7 +366,6 @@ public final class MainActivity extends Activity {
             showMessage("The USB attachment changed before permission could be checked.");
         } else if (usbManager.hasPermission(current.device)) {
             clearUsbRequest();
-            showMessage("USB access granted. Choose Enable port to share a port.");
         } else if (pending.returned) {
             clearUsbRequest();
             showMessage("USB access was not granted. You can request it again.");
@@ -370,12 +450,12 @@ public final class MainActivity extends Activity {
         return port.label + " / port " + port.index + " at " + port.device.getDeviceName();
     }
 
-    private void approvePackage() {
+    private boolean approvePackage(String exactPackage) {
         if (!resumed) {
-            return;
+            return false;
         }
-        String exactPackage = packageInput.getText().toString();
         AppApprovals.Status status = state.approvalStatus(exactPackage);
+        boolean approved = false;
         if (exactPackage.isEmpty()) {
             showMessage("Enter the exact package name of an installed app.");
         } else if (status == AppApprovals.Status.APPROVED) {
@@ -383,12 +463,14 @@ public final class MainActivity extends Activity {
         } else if (status == AppApprovals.Status.REVOCATION_PENDING) {
             showMessage("Retry revocation before approving: " + exactPackage);
         } else if (state.approve(exactPackage)) {
-            packageInput.setText("");
+            approved = true;
             showMessage("Approved: " + exactPackage);
         } else {
             showMessage("Could not approve that package. Check its exact name and installation.");
         }
         refreshApprovals();
+        refreshPorts();
+        return approved;
     }
 
     private void refreshApprovals() {
@@ -411,6 +493,7 @@ public final class MainActivity extends Activity {
                     showMessage(state.revoke(exactPackage) ? "Revoked: " + exactPackage
                             : "Could not save revocation. Retry: " + exactPackage);
                     refreshApprovals();
+                    refreshPorts();
                 }
             });
             revoke.setContentDescription(label + " for " + exactPackage);
@@ -477,11 +560,12 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private void heading(LinearLayout parent, String value, int size, int topMargin) {
+    private TextView heading(LinearLayout parent, String value, int size, int topMargin) {
         TextView view = text(parent, value, size);
         view.setTypeface(view.getTypeface(), android.graphics.Typeface.BOLD);
         view.setPadding(0, dp(topMargin), 0, dp(4));
         view.setAccessibilityHeading(true);
+        return view;
     }
 
     private Button action(LinearLayout parent, String label, Runnable onClick) {
@@ -496,6 +580,21 @@ public final class MainActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private enum TermuxStep {
+        HIDDEN(""),
+        INSTALL("Other approved apps can connect. To use Termux, install com.termux and set up the usb-serial client."),
+        APPROVE("Approve Termux to let it connect. Only approve apps you trust to use and share an open serial stream."),
+        RETRY_REVOCATION("Finish revoking Termux under Approved client apps before approving it again."),
+        UID_BLOCKED("Termux cannot connect yet. Review approvals for all apps sharing its Android UID."),
+        COPY("With the usb-serial client set up, copy the command for your port and run it in Termux. Ctrl+] exits.");
+
+        final String guidance;
+
+        TermuxStep(String guidance) {
+            this.guidance = guidance;
+        }
     }
 
     private static final class PortRow {
