@@ -18,7 +18,9 @@ final class BridgeBinder extends Binder {
 
     @Override protected boolean onTransact(int operation, Parcel data, Parcel reply, int flags)
             throws RemoteException {
-        if (operation != Wire.LIST && operation != Wire.OPEN) return super.onTransact(operation, data, reply, flags);
+        if (operation != Wire.LIST && operation != Wire.OPEN && operation != Wire.BLE_OPEN) {
+            return super.onTransact(operation, data, reply, flags);
+        }
         data.enforceInterface(Wire.DESCRIPTOR);
         if (reply == null || (flags & FLAG_ONEWAY) != 0) return false;
         final int uid = Binder.getCallingUid();
@@ -35,10 +37,17 @@ final class BridgeBinder extends Binder {
                 return true;
             }
 
-            OpenRequest request = OpenRequest.read(data);
-            if (request == null) return status(reply, Wire.BAD_ARGUMENT);
-            BridgeState.OpenResult result = state.open(uid, request.name, request.port, request.baud,
-                    request.bits, request.stop, request.parity);
+            BridgeState.OpenResult result;
+            if (operation == Wire.BLE_OPEN) {
+                String address = readBleAddress(data);
+                if (address == null) return status(reply, Wire.BAD_ARGUMENT);
+                result = state.openBle(uid, address);
+            } else {
+                OpenRequest request = OpenRequest.read(data);
+                if (request == null) return status(reply, Wire.BAD_ARGUMENT);
+                result = state.open(uid, request.name, request.port, request.baud,
+                        request.bits, request.stop, request.parity);
+            }
             try {
                 status(reply, result.code);
                 if (result.peer != null) result.peer.writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
@@ -48,6 +57,15 @@ final class BridgeBinder extends Binder {
             return true;
         } finally {
             Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private static String readBleAddress(Parcel data) {
+        try {
+            String address = data.readString();
+            return data.dataAvail() == 0 && Wire.validBleAddress(address) ? address : null;
+        } catch (RuntimeException malformed) {
+            return null;
         }
     }
 

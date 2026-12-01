@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from ble_host_adapters import BLE_STUBS
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'io.github.eirawalker.usbserialbridge'
 JAVA_PACKAGE = Path(*PACKAGE.split('.'))
@@ -56,7 +58,7 @@ public class UsbRequest {
 }''',
     'android/os/Build': '''package android.os;
 public class Build {
-    public static class VERSION { public static final int SDK_INT = 31; }
+    public static class VERSION { public static int SDK_INT = 31; }
     public static class VERSION_CODES { public static final int P = 28; }
 }''',
     'android/os/Bundle': '''package android.os;
@@ -69,9 +71,12 @@ import android.hardware.usb.UsbManager;
 public class Context {
     public static final int RECEIVER_NOT_EXPORTED = 4;
     private final UsbManager usb;
+    public final android.bluetooth.BluetoothManager bluetooth = new android.bluetooth.BluetoothManager();
+    public volatile boolean nearby = true;
     public Context(UsbManager usb) { this.usb = usb; }
     public Context getApplicationContext() { return this; }
-    public <T> T getSystemService(Class<T> kind) { return kind.cast(usb); }
+    public <T> T getSystemService(Class<T> kind) { return kind.cast(kind.isInstance(bluetooth) ? bluetooth : usb); }
+    public int checkSelfPermission(String permission) { return nearby ? 0 : -1; }
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) { return null; }
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { return null; }
 }''',
@@ -89,7 +94,10 @@ public class IntentFilter {
     public void addAction(String action) { }
 }''',
     'android/util/Log': '''package android.util;
-public class Log { public static int d(String tag, String text) { return 0; } }''',
+public class Log {
+    public static int d(String tag, String text) { return 0; }
+    public static int w(String tag, String text) { return 0; }
+}''',
     'androidx/annotation/IntDef': '''package androidx.annotation;
 public @interface IntDef { long[] value() default {}; }''',
     'android/system/ErrnoException': '''package android.system;
@@ -106,28 +114,58 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 public class ParcelFileDescriptor implements Closeable {
     private static final ConcurrentHashMap<FileDescriptor, Socket> SOCKETS = new ConcurrentHashMap<>();
     private final FileDescriptor fd = new FileDescriptor();
     private final Socket socket;
-    private ParcelFileDescriptor(Socket socket) { this.socket = socket; SOCKETS.put(fd, socket); }
+    private final AtomicInteger references;
+    private final AtomicReference<String> localError, peerError;
+    private boolean closed;
+    private ParcelFileDescriptor(Socket socket, AtomicInteger references,
+                                 AtomicReference<String> localError, AtomicReference<String> peerError) {
+        this.socket = socket; this.references = references; this.localError = localError; this.peerError = peerError;
+        references.incrementAndGet(); SOCKETS.put(fd, socket);
+    }
     public FileDescriptor getFileDescriptor() { return fd; }
     public Socket socket() { return socket; }
     public static Socket lookup(FileDescriptor fd) { return SOCKETS.get(fd); }
+    public ParcelFileDescriptor dup() { return new ParcelFileDescriptor(socket, references, null, null); }
+    public void writeToParcel(Parcel reply, int flags) {
+        reply.entries.add(new ParcelFileDescriptor(socket, references, localError, peerError));
+    }
     public static ParcelFileDescriptor[] createSocketPair() throws IOException {
+        return pair(false);
+    }
+    public static ParcelFileDescriptor[] createReliableSocketPair() throws IOException {
+        return pair(true);
+    }
+    private static ParcelFileDescriptor[] pair(boolean reliable) throws IOException {
         InetAddress loopback = InetAddress.getLoopbackAddress();
         try (ServerSocket listener = new ServerSocket(0, 1, loopback)) {
             Socket peer = new Socket(loopback, listener.getLocalPort());
             try {
-                return new ParcelFileDescriptor[]{new ParcelFileDescriptor(listener.accept()),
-                                                  new ParcelFileDescriptor(peer)};
+                AtomicReference<String> local = reliable ? new AtomicReference<>() : null;
+                AtomicReference<String> remote = reliable ? new AtomicReference<>() : null;
+                return new ParcelFileDescriptor[]{new ParcelFileDescriptor(listener.accept(), new AtomicInteger(), local, remote),
+                                                  new ParcelFileDescriptor(peer, new AtomicInteger(), remote, local)};
             } catch (IOException failure) {
                 peer.close();
                 throw failure;
             }
         }
     }
-    public void close() throws IOException { SOCKETS.remove(fd); socket.close(); }
+    public void checkError() throws IOException {
+        if (peerError != null && peerError.get() != null) throw new IOException(peerError.get());
+    }
+    public void closeWithError(String error) throws IOException { localError.set(error); close(); }
+    public synchronized void close() throws IOException {
+        if (closed) return;
+        closed = true;
+        SOCKETS.remove(fd);
+        if (references.decrementAndGet() == 0) socket.close();
+    }
 }''',
     'android/system/Os': '''package android.system;
 import android.os.ParcelFileDescriptor;
@@ -135,6 +173,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.net.Socket;
 public class Os {
+    public static volatile boolean stallWrite;
     public static void shutdown(FileDescriptor fd, int how) throws ErrnoException {
         Socket s = ParcelFileDescriptor.lookup(fd);
         try { s.shutdownInput(); s.shutdownOutput(); }
@@ -143,7 +182,11 @@ public class Os {
     public static int read(FileDescriptor fd, byte[] bytes, int off, int len) throws IOException {
         return ParcelFileDescriptor.lookup(fd).getInputStream().read(bytes, off, len);
     }
-    public static int write(FileDescriptor fd, byte[] bytes, int off, int len) throws IOException {
+    public static int write(FileDescriptor fd, byte[] bytes, int off, int len) throws IOException, ErrnoException {
+        while (stallWrite) {
+            try { Thread.sleep(2); }
+            catch (InterruptedException interrupted) { throw new IOException(interrupted); }
+        }
         int written = Math.min(13, len); // Also exercise partial writes to the client.
         ParcelFileDescriptor.lookup(fd).getOutputStream().write(bytes, off, written);
         return written;
@@ -155,12 +198,13 @@ import java.util.Collections;
 import java.util.List;
 final class AppApprovals {{
     static final class Status {{ }}
+    private boolean revoked;
     AppApprovals(Context context) {{ }}
-    boolean permits(int uid) {{ return uid == 10001; }}
+    boolean permits(int uid) {{ return uid == 10001 && !revoked; }}
     List<String> names() {{ return Collections.emptyList(); }}
     Status status(String name) {{ throw new AssertionError("approval status is outside relay coverage"); }}
     boolean approve(String name) {{ return false; }}
-    boolean revoke(String name) {{ return false; }}
+    boolean revoke(String name) {{ revoked = true; return true; }}
 }}''',
     f'{JAVA_PACKAGE.as_posix()}/UsbCatalog': f'''package {PACKAGE};
 import android.hardware.usb.UsbDevice;
@@ -172,7 +216,7 @@ import java.util.function.Supplier;
 final class UsbCatalog {{
     static Supplier<UsbSerialPort> ports;
     UsbCatalog(UsbManager manager) {{ }}
-    List<Port> snapshot() {{ return Collections.singletonList(new Port(ports.get())); }}
+    List<Port> snapshot() {{ return ports == null ? Collections.emptyList() : Collections.singletonList(new Port(ports.get())); }}
     void invalidate(String device) {{ }}
     static final class Port {{
         final UsbDevice device;
@@ -198,7 +242,7 @@ class SerialRelayHost(unittest.TestCase):
             raise AssertionError('pinned driver archive SHA-256 mismatch')
         work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix='serial-relay-')))
         sources = []
-        for name, source in STUBS.items():
+        for name, source in (STUBS | BLE_STUBS).items():
             path = work / (name + '.java')
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(source, encoding='ascii')
@@ -211,9 +255,10 @@ class SerialRelayHost(unittest.TestCase):
                 path.write_bytes(z.read(f'{upstream}/{name}.java'))
                 sources.append(path)
         app = ROOT / 'app/src/main/java' / JAVA_PACKAGE
-        sources.extend((app / 'SerialRelay.java', app / 'BridgeState.java',
+        sources.extend((app / 'SerialRelay.java', app / 'BridgeState.java', app / 'BridgeBinder.java',
                         ROOT / 'common/src/main/java' / JAVA_PACKAGE / 'Wire.java',
-                        ROOT / 'tests/SerialRelayHostTest.java'))
+                        ROOT / 'tests/SerialRelayHostTest.java', ROOT / 'tests/BleSessionHostTest.java',
+                        app / 'BleSession.java', app / 'BleGatt.java', app / 'BleTarget.java'))
         cls.classes = work / 'classes'
         cls.classes.mkdir()
         # Use an argfile to avoid Windows command-length limits on long temporary paths.
@@ -237,6 +282,23 @@ class SerialRelayHost(unittest.TestCase):
 
     def test_close_recovers_when_in_flight_write_times_out(self):
         self.run_case('write-timeout-close')
+
+    def run_ble(self, name):
+        subprocess.run(['java', '-cp', str(self.classes), PACKAGE + '.BleSessionHostTest', name],
+                       check=True, timeout=10)
+
+    def test_ble_binder_gates_and_exact_profile_then_raw_duplex(self):
+        self.run_ble('stream-31')
+        self.run_ble('stream-36')
+
+    def test_ble_failed_setup_returns_status_without_fd_or_writes(self):
+        for problem in ('connect', 'profile', 'subscribe', 'security', 'unbonded', 'start', 'timeout', 'revoked'):
+            with self.subTest(problem=problem):
+                self.run_ble(problem)
+
+    def test_ble_bad_indication_explicitly_fails_after_open(self):
+        self.run_ble('bad-indication')
+        self.run_ble('stalled-output')
 
 
 if __name__ == '__main__':

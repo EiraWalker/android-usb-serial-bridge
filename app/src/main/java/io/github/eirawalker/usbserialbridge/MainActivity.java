@@ -161,9 +161,12 @@ public final class MainActivity extends Activity {
         stopButton = action(content, "Stop bridge", this::stopBridge);
         stopButton.setVisibility(View.GONE);
         action(content, "Refresh ports", this::refreshPorts);
+        action(content, "Zephyr BLE shell setup", () -> {
+            if (resumed) startActivity(new Intent(this, BleActivity.class));
+        });
 
         heading(content, "Approved client apps", 20, 14);
-        text(content, "Android USB access does not approve a client app. Approve an installed app by its exact"
+        text(content, "Android USB or Nearby devices access does not approve a client app. Approve an installed app by its exact"
                 + " package name. If apps share an Android UID, each must be approved before any can connect.", 15);
         packageInput = new EditText(this);
         packageInput.setSingleLine(true);
@@ -182,7 +185,7 @@ public final class MainActivity extends Activity {
         content.addView(approvalsView);
         text(content, "An approved app can copy or pass an open serial-stream file descriptor to"
                 + " another app. The bridge cannot restrict who uses a copy while the stream is"
-                + " open. Stop the bridge or unplug the USB device to end the stream.", 15);
+                + " open. Stop the bridge, disable BLE sharing, or unplug an active USB device to end its stream.", 15);
 
         if (Build.VERSION.SDK_INT >= 33) {
             notificationsButton = action(content, "Allow bridge notifications (optional)", () -> {
@@ -216,10 +219,12 @@ public final class MainActivity extends Activity {
             }
         }
         boolean waiting = pending != null;
+        boolean bleSelected = state.selectedBleAddress() != null;
         TermuxStep termux = running && selected && !waiting ? termuxStep() : TermuxStep.HIDDEN;
         updateBridgeStatus(ports, running, selected, termux);
-        approveTermuxButton.setVisibility(termux == TermuxStep.APPROVE ? View.VISIBLE : View.GONE);
-        stopButton.setVisibility(running || selected ? View.VISIBLE : View.GONE);
+        approveTermuxButton.setVisibility(termux == TermuxStep.APPROVE
+                || (bleSelected && running && termuxStep() == TermuxStep.APPROVE) ? View.VISIBLE : View.GONE);
+        stopButton.setVisibility(running || selected || bleSelected ? View.VISIBLE : View.GONE);
 
         List<PortRow> rows = new ArrayList<>(ports.size());
         for (UsbCatalog.Port port : ports) {
@@ -422,7 +427,7 @@ public final class MainActivity extends Activity {
             showMessage("That USB attachment is no longer available.");
         } else {
             state.disable(port);
-            if (!state.hasEnabledPorts()) {
+            if (!state.hasEnabledTransport()) {
                 state.stop();
                 stopService(serviceIntent());
             }
@@ -438,7 +443,7 @@ public final class MainActivity extends Activity {
         startingPort = null;
         state.stop();
         stopService(serviceIntent());
-        showMessage("Bridge stopped. Android's USB grant is separate.");
+        showMessage("Bridge stopped. Android's USB grants and Bluetooth bonds are separate.");
         refreshPorts();
     }
 

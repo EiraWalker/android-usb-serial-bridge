@@ -151,7 +151,7 @@ def main():
 
     def assemble_apk(kind, manifest, bytecode, output, extra=None):
         base = build_out / (kind + '-resources.apk')
-        version = ['--version-code', 2, '--version-name', '0.2.0'] if kind == 'broker' else []
+        version = ['--version-code', 3, '--version-name', '0.3.0'] if kind == 'broker' else []
         run(aapt2, 'link', '-I', api, '--manifest', manifest, '--min-sdk-version', MIN_API,
             '--target-sdk-version', API, *version, '-o', base)
         unaligned = build_out / (kind + '-unaligned.apk')

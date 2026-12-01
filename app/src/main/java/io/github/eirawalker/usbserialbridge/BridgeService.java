@@ -35,7 +35,7 @@ public final class BridgeService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if ((intent != null && STOP.equals(intent.getAction())) || !state.hasEnabledPorts()) {
+        if ((intent != null && STOP.equals(intent.getAction())) || !state.hasEnabledTransport()) {
             state.stop();
             stopSelf();
             return START_NOT_STICKY;
@@ -73,7 +73,7 @@ public final class BridgeService extends Service {
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentTitle("USB Serial Bridge is running")
-                .setContentText("Approved apps can open enabled USB serial ports")
+                .setContentText("Approved apps can open enabled USB ports or the selected BLE board")
                 .setContentIntent(show)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

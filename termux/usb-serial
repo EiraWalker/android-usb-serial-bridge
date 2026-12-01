@@ -36,6 +36,18 @@ def opaque_name(value):
     return value
 
 
+def bluetooth_address(value):
+    if not re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', value):
+        raise argparse.ArgumentTypeError('expected a Bluetooth MAC address (six colon-separated hex pairs)')
+    return value.upper()
+
+
+def terminal_options(command):
+    command.add_argument('--escape', action='store_true', help='exit on Ctrl+] (interactive terminal only)')
+    command.add_argument('--miniterm', action='store_true',
+                         help='send LF for Enter and BS for Backspace; keep output direct (terminal only)')
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog='usb-serial', description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -48,9 +60,11 @@ def parse_args(argv):
     opening.add_argument('--baud', type=decimal_in_range(50, 4_000_000), default=115200,
                          help='serial baud rate, 8N1 (default: %(default)s)')
     opening.add_argument('--wake', action='store_true', help='send one CR byte after opening')
-    opening.add_argument('--escape', action='store_true', help='exit on Ctrl+] (interactive terminal only)')
-    opening.add_argument('--miniterm', action='store_true',
-                         help='send LF for Enter and BS for Backspace; keep output direct (terminal only)')
+    terminal_options(opening)
+    ble = commands.add_parser('ble', help='relay bytes over a selected Bluetooth LE device', allow_abbrev=False)
+    ble.add_argument('--device', type=bluetooth_address, required=True,
+                     help='Bluetooth MAC address selected in USB Serial Bridge')
+    terminal_options(ble)
     return parser.parse_args(argv)
 
 
@@ -59,8 +73,10 @@ def bridge_args(options, uid):
     if options.command == 'open':
         args += [options.device or '', str(options.port), str(options.baud),
                  'true' if options.wake else 'false']
-        if options.miniterm:
-            args.append('miniterm')
+    elif options.command == 'ble':
+        args.append(options.device)
+    if options.command in ('open', 'ble') and options.miniterm:
+        args.append('miniterm')
     return args
 
 
@@ -182,8 +198,9 @@ def interrupted(signum, _frame):
 
 def main(argv=None):
     options = parse_args(argv)
-    escape = options.command == 'open' and options.escape
-    if options.command == 'open' and not sys.stdin.isatty():
+    streaming = options.command in ('open', 'ble')
+    escape = streaming and options.escape
+    if streaming and not sys.stdin.isatty():
         option = '--miniterm' if options.miniterm else '--escape' if escape else None
         if option:
             print(f'usb-serial: {option} requires a terminal on stdin.', file=sys.stderr)

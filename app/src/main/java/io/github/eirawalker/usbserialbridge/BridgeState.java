@@ -62,6 +62,9 @@ final class BridgeState {
     private final Map<String, Lease> leases = new HashMap<>();
     private UsbManager usb;
     private UsbCatalog catalog;
+    private BleTarget selectedBle;
+    private BleSession bleLease;
+    private int bleUid;
     private boolean running;
 
     private BridgeState(Context context) {
@@ -119,6 +122,58 @@ final class BridgeState {
         return !enabled.isEmpty();
     }
 
+    synchronized boolean hasEnabledTransport() {
+        return selectedBleAddress() != null || hasEnabledPorts();
+    }
+
+    synchronized String selectedBleAddress() {
+        if (selectedBle != null && !BleTarget.available(context)) clearBle(Wire.NO_PERMISSION);
+        return selectedBle == null ? null : selectedBle.address;
+    }
+
+    synchronized boolean selectBle(BleTarget target) {
+        if (target == null || !BleTarget.available(context)) return false;
+        if (selectedBle != target) {
+            clearBle(Wire.NO_DEVICE);
+            selectedBle = target;
+        }
+        return true;
+    }
+
+    synchronized void clearBle(int reason) {
+        selectedBle = null;
+        if (bleLease != null) bleLease.abort(reason, BleSession.diagnostic(reason));
+    }
+
+    OpenResult openBle(int uid, String address) {
+        final BleSession lease;
+        synchronized (this) {
+            if (!permits(uid)) return denied(Wire.DENIED);
+            if (!Wire.validBleAddress(address)) return denied(Wire.BAD_ARGUMENT);
+            if (!running) return denied(Wire.NOT_RUNNING);
+            if (!BleTarget.available(context)) return denied(Wire.NO_PERMISSION);
+            BleTarget target = selectedBle;
+            if (target == null || !target.address.equals(address)) return denied(Wire.NO_DEVICE);
+            // Only one Binder call may wait for BLE pairing. Others see BUSY immediately.
+            if (bleLease != null) return denied(Wire.BUSY);
+            lease = new BleSession(context, target.device, () -> verifyBle(uid, target), this::releaseBle);
+            bleLease = lease;
+            bleUid = uid;
+        }
+        return lease.open();
+    }
+
+    private synchronized int verifyBle(int uid, BleTarget target) {
+        if (!permits(uid)) return Wire.DENIED;
+        if (!running) return Wire.NOT_RUNNING;
+        if (selectedBle != target) return Wire.NO_DEVICE;
+        return BleTarget.available(context) ? Wire.OK : Wire.NO_PERMISSION;
+    }
+
+    private synchronized void releaseBle() {
+        bleLease = null;
+    }
+
     synchronized boolean isRunning() {
         return running;
     }
@@ -129,11 +184,14 @@ final class BridgeState {
 
     synchronized boolean maintain() {
         cancelUnauthorized();
-        return hasEnabledPorts();
+        boolean bleEnabled = selectedBleAddress() != null;
+        if (bleEnabled && bleLease != null) bleLease.verifyBondIfOpen();
+        return hasEnabledPorts() || bleEnabled;
     }
 
     synchronized void stop() {
         running = false;
+        clearBle(Wire.NOT_RUNNING);
         enabled.clear();
         for (Lease lease : leases.values()) lease.cancel();
     }
@@ -248,6 +306,9 @@ final class BridgeState {
         Map<Integer, Boolean> allowed = new HashMap<>();
         for (Lease lease : leases.values()) {
             if (!lease.cancelled && !allowed.computeIfAbsent(lease.uid, approvals::permits)) lease.cancel();
+        }
+        if (bleLease != null && !bleLease.isStopping() && !allowed.computeIfAbsent(bleUid, approvals::permits)) {
+            bleLease.abort(Wire.DENIED, BleSession.diagnostic(Wire.DENIED));
         }
     }
 

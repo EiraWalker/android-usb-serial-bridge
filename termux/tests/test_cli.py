@@ -56,6 +56,32 @@ class Commands(unittest.TestCase):
         metadata.assert_not_called()
         self.assertIn('--miniterm requires a terminal', error.getvalue())
 
+    def test_ble_arguments_send_only_canonical_address_and_optional_keyboard_mode(self):
+        args = ['ble', '--device', '02:a1:B2:c3:D4:e5']
+        raw = ['10997', 'ble', '02:A1:B2:C3:D4:E5']
+        self.assertEqual(cli.bridge_args(cli.parse_args(args), 10997), raw)
+        self.assertEqual(cli.bridge_args(cli.parse_args(args + ['--miniterm', '--escape']), 10997),
+                         raw + ['miniterm'])
+
+    def test_ble_requires_an_explicit_address_and_rejects_usb_options(self):
+        target = ['ble', '--device', '02:A1:B2:C3:D4:E5']
+        for args in (['ble'], ['ble', '--device', '02:A1:B2:C3:D4'],
+                     ['ble', '--device', '02:A1:B2:C3:D4:EG'],
+                     ['ble', '--device', ' 02:A1:B2:C3:D4:E5'],
+                     ['ble', '--device', '02-A1-B2-C3-D4-E5'],
+                     target + ['--wake'], target + ['--port', '1'], target + ['--baud', '9600']):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+                cli.parse_args(args)
+            self.assertEqual(err.exception.code, 2)
+
+    def test_ble_interactive_options_require_a_terminal_before_reading_metadata(self):
+        for flag in ('--miniterm', '--escape'):
+            with self.subTest(flag=flag), patch.object(cli.sys.stdin, 'isatty', return_value=False), \
+                    patch.object(cli, 'installed_uid') as metadata, redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(cli.main(['ble', '--device', '02:A1:B2:C3:D4:E5', flag]), 2)
+            metadata.assert_not_called()
+            self.assertIn(f'{flag} requires a terminal', error.getvalue())
+
     def test_invalid_parameters_do_not_reach_the_bridge(self):
         for args in ([], ['list', '--wake'], ['open', '--ba', '9600'],
                      ['open', '--device', ''], ['open', '--port', '-1'],
@@ -156,6 +182,14 @@ class Terminal(unittest.TestCase):
             self.assertEqual(termios.tcgetattr(terminal), before)
 
     def test_miniterm_escape_stops_blocked_helper_and_restores_terminal(self):
+        self.check_escape_stops_blocked_helper(['open', '--miniterm', '--escape'],
+                                              ['10997', 'open', '', '0', '115200', 'false', 'miniterm'])
+
+    def test_ble_escape_stops_blocked_helper_and_restores_terminal(self):
+        self.check_escape_stops_blocked_helper(['ble', '--device', '02:A1:B2:C3:D4:E5', '--miniterm', '--escape'],
+                                              ['10997', 'ble', '02:A1:B2:C3:D4:E5', 'miniterm'])
+
+    def check_escape_stops_blocked_helper(self, args, payload):
         if sys.platform == 'win32':
             return
         import errno
@@ -169,8 +203,8 @@ class Terminal(unittest.TestCase):
             jar = root / 'usb-serial-binder.jar'
             jar.touch(mode=0o400)
             helper = root / 'app_process'
-            helper.write_text(f'#!{sys.executable}\n' + '''import os, signal, sys
-assert sys.argv[-5:] == ['', '0', '115200', 'false', 'miniterm']
+            helper.write_text(f'#!{sys.executable}\n' + f'''import os, signal, sys
+assert sys.argv[4:] == {payload!r}
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 os.write(1, b'\\x1b[2Kready\\r\\n')
 signal.pause()
@@ -182,7 +216,7 @@ signal.pause()
                 try:
                     with patch.object(cli, 'installed_uid', return_value=10997), \
                          patch.object(cli, 'ROOT', root), patch.object(cli, 'APP_PROCESS', str(helper)):
-                        code = cli.main(['open', '--miniterm', '--escape'])
+                        code = cli.main(args)
                 except BaseException:
                     os._exit(2)
                 os._exit(0 if code == 0 and termios.tcgetattr(0) == before else 1)

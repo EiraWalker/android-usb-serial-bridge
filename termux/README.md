@@ -1,6 +1,6 @@
 # Termux client
 
-After installing the trusted Android broker, use Termux Python 3.11+ and the `usb-serial-binder.jar` from the same build. The bootstrap targets the standard `com.termux` package in the same Android profile as the broker. It does not need Termux:API, root, network access, runtime ADB, or a pairing code.
+After installing the trusted Android broker, use Termux Python 3.11+ and the `usb-serial-binder.jar` from the same build. The bootstrap targets the standard `com.termux` package in the same Android profile as the broker. USB does not need Termux:API, root, network access, runtime ADB, or a pairing code. For BLE, the Android Bluetooth stack handles the board's secure pairing.
 
 ## One-time setup
 
@@ -42,6 +42,7 @@ usb-serial doctor
 usb-serial open
 usb-serial open --device '<name from list>' --port 1 --baud 9600
 usb-serial open --miniterm --escape   # interactive LF Enter, direct output, Ctrl+] to exit
+usb-serial ble --device '02:A1:B2:C3:D4:E5' --miniterm --escape   # replace with selected BLE address
 ```
 
 `list` prints one row per port. The `DEVICE` column is the attachment name, not the friendly label; quote it when passing it to `--device` (use `--device='...'` if it begins with `-`). Attachment names can change after unplugging. The port defaults to `0`, and the baud rate defaults to `115200` (`8N1`). Without `--device` the CLI selects the sole attached supported serial device; it refuses to choose among multiple devices.
@@ -57,3 +58,11 @@ For a real Termux terminal, `--miniterm` matches the keyboard behavior of pySeri
 `--escape` independently makes **Ctrl+]** exit locally instead of sending `0x1d`. Both options require a terminal on stdin. The launcher sets raw mode and restores it on exit; there is no miniterm settings menu. Use plain `open` for literal CR, DEL or Ctrl+] bytes, and press Enter yourself after opening unless you explicitly need `--wake`.
 
 If Android or an OEM stops the background service, reopen USB Serial Bridge, request USB access again if needed, and select **Enable port**. If a fresh service still doesn't answer, check Termux approval and the installed UID. Some builds restrict the hidden `app_process` bootstrap; a regular Android client can use the public provider route instead.
+
+## Zephyr over Bluetooth LE
+
+1. Use a BLE-capable broker and matching Termux launcher and JAR. If you already installed the optional `zephyr-shell` shortcut, update it to the matching version too. Enable Bluetooth, grant the broker **Nearby devices** access, select the exact board address in USB Serial Bridge, and start or resume the broker's foreground service from the app.
+2. On the board's USB shell, run `board ble` to arm pairing. Keep that USB console available for the passkey.
+3. In Termux, run `zephyr-shell ble --device '<selected MAC address>'` (or `usb-serial ble --miniterm --escape --device '<selected MAC address>'`). If Android prompts for pairing as the session opens, use the passkey shown on the board's USB console, not in the Termux command.
+
+BLE requires an explicit colon-separated MAC address and never falls back to USB. The `zephyr-shell` shortcut uses LF/BS and exits on **Ctrl+]**. Plain `usb-serial ble --device ...` relays bytes exactly, without a wake byte, status prefix, or line conversion; BLE does not accept USB baud, port, or wake options. `list` and `doctor` still check USB only.

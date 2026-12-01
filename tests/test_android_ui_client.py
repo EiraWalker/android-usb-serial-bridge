@@ -242,6 +242,7 @@ MAIN_ACTIVITY_STUBS = {
         protected void onDestroy() { }
         public android.view.Window getWindow() { return new android.view.Window(); }
         public void setContentView(android.view.View view) { root = view; }
+        public void startActivity(android.content.Intent intent) { }
         public void requestPermissions(String[] names, int code) { }
         public void onRequestPermissionsResult(int code, String[] names, int[] results) { }
     ''',
@@ -396,6 +397,7 @@ MAIN_ACTIVITY_STUBS = {
         enum Status { NOT_APPROVED, APPROVED, STALE, REVOCATION_PENDING }
     ''',
     PKG.replace('.', '/') + '/BridgeService': '',
+    PKG.replace('.', '/') + '/BleActivity': '',
     PKG.replace('.', '/') + '/UsbCatalog': '''
         static class Port {
             final android.hardware.usb.UsbDevice device = new android.hardware.usb.UsbDevice();
@@ -418,6 +420,8 @@ MAIN_ACTIVITY_STUBS = {
         java.util.List<UsbCatalog.Port> ports() { return attached ? java.util.List.of(new UsbCatalog.Port(context.usb.granted)) : java.util.List.of(); }
         boolean isEnabled(UsbCatalog.Port port) { return hasEnabledPorts(); }
         boolean hasEnabledPorts() { return attached && context.usb.granted && enabled; }
+        boolean hasEnabledTransport() { return hasEnabledPorts(); }
+        String selectedBleAddress() { return null; }
         boolean isRunning() { return running; }
         boolean enable(UsbCatalog.Port port) { return enabled = true; }
         void disable(UsbCatalog.Port port) { enabled = false; }

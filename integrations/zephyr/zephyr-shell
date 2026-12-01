@@ -5,6 +5,7 @@ usage() {
     printf '%s\n' 'Usage:' \
         '  zephyr-shell                    Open USB shell' \
         '  zephyr-shell usb [open options]  Use LF Enter and direct output; Ctrl+] exits' \
+        '  zephyr-shell ble --device MAC    Open the selected BLE shell; Ctrl+] exits' \
         '  zephyr-shell list               List USB serial ports' \
         '  zephyr-shell doctor             Check USB setup without opening a port' \
         '  zephyr-shell wifi [LAN options]  Use a separately configured zephyr-lan client'
@@ -14,6 +15,7 @@ action=${1-usb}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$action" in
     usb) exec usb-serial open --miniterm --escape "$@" ;;
+    ble) exec usb-serial ble --miniterm --escape "$@" ;;
     list|doctor) exec usb-serial "$action" "$@" ;;
     wifi)
         if ! command -v zephyr-lan >/dev/null 2>&1; then

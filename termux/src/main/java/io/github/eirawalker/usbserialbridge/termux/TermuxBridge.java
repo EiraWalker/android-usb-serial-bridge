@@ -10,6 +10,7 @@ import android.os.IInterface;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.os.RemoteException;
 import io.github.eirawalker.usbserialbridge.Wire;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -28,6 +29,8 @@ public final class TermuxBridge {
     private static final String TERMUX_PACKAGE = "com.termux";
     private static final String RECEIVER = Wire.PACKAGE + ".BridgeReceiver";
     private static final int PER_USER_RANGE = 100_000;
+    // Allow the broker's 60-second BLE setup after up to 6 seconds of discovery.
+    private static final long BLE_SETUP_SECONDS = 70;
     private static final int DATA_BITS = 8;
     private static final int STOP_BITS = 1;
     private static final int PARITY = 0;
@@ -35,30 +38,52 @@ public final class TermuxBridge {
     private TermuxBridge() { }
 
     public static void main(String[] args) {
-        try (ParcelFileDescriptor stream = start(args)) {
+        boolean ble = args.length >= 2 && "ble".equals(args[1]);
+        try (ParcelFileDescriptor stream = start(args, ble)) {
             if (stream != null) {
                 FileDescriptor fd = stream.getFileDescriptor();
-                SerialStream.relay(new FileInputStream(FileDescriptor.in), new FileOutputStream(FileDescriptor.out),
-                        new FileInputStream(fd), new FileOutputStream(fd), Boolean.parseBoolean(args[5]), args.length == 7);
+                boolean wake = !ble && Boolean.parseBoolean(args[5]);
+                boolean miniterm = args.length == (ble ? 4 : 7);
+                try {
+                    SerialStream.relay(new FileInputStream(FileDescriptor.in), new FileOutputStream(FileDescriptor.out),
+                            new FileInputStream(fd), new FileOutputStream(fd), wake, miniterm);
+                } finally {
+                    if (ble && stream.canDetectErrors()) {
+                        try {
+                            stream.checkError();
+                        } catch (IOException failure) {
+                            throw new BridgeFailure("BLE stream error reported by the broker. Check Bluetooth, the board and the foreground service.");
+                        }
+                    }
+                }
             }
         } catch (BridgeFailure failure) {
             fail(failure.getMessage());
         } catch (TimeoutException failure) {
-            fail("The broker did not respond. Open USB Serial Bridge and start or resume its foreground service.");
+            fail(ble ? "BLE setup timed out. Check the selected device, pairing and the bridge foreground service."
+                    : "The broker did not respond. Open USB Serial Bridge and start or resume its foreground service.");
         } catch (ReflectiveOperationException | LinkageError failure) {
             fail("This Android build did not allow the app_process Binder bootstrap. Use the Android client example instead.");
         } catch (SecurityException failure) {
             fail("Android denied Binder access. Check the installed broker, Termux approval and UID metadata.");
         } catch (Exception failure) {
-            fail("The Binder connection or serial stream ended (" + failure.getClass().getSimpleName() + ").");
+            fail((ble ? "The BLE Binder connection or byte stream ended (" : "The Binder connection or serial stream ended (")
+                    + failure.getClass().getSimpleName() + ").");
         }
         System.exit(0);
     }
 
-    private static ParcelFileDescriptor start(String[] args) throws Exception {
+    private static ParcelFileDescriptor start(String[] args, boolean ble) throws Exception {
         boolean listing = args.length == 2 && "list".equals(args[1]);
         boolean openShape = args.length == 6 || (args.length == 7 && "miniterm".equals(args[6]));
-        if (!listing && (!openShape || !"open".equals(args[1])
+        if (ble) {
+            if (args.length != 3 && !(args.length == 4 && "miniterm".equals(args[3]))) {
+                throw new BridgeFailure("Invalid launcher arguments. Run usb-serial ble --help.");
+            }
+            if (!Wire.validBleAddress(args[2])) {
+                throw new BridgeFailure("Invalid BLE address. Pass the address selected in USB Serial Bridge.");
+            }
+        } else if (!listing && (!openShape || !"open".equals(args[1])
                 || !("true".equals(args[5]) || "false".equals(args[5])))) {
             throw new BridgeFailure("Invalid launcher arguments. Run usb-serial --help.");
         }
@@ -75,6 +100,7 @@ public final class TermuxBridge {
                 list(broker).print();
                 return null;
             }
+            if (ble) return openBle(broker, args[2]);
             int port = Integer.parseInt(args[3]);
             int baud = Integer.parseInt(args[4]);
             if (port < 0 || !Wire.validSerial(baud, DATA_BITS, STOP_BITS, PARITY)) {
@@ -87,7 +113,7 @@ public final class TermuxBridge {
         initial.setDaemon(true);
         initial.start();
         try {
-            return work.get(15, TimeUnit.SECONDS);
+            return work.get(ble ? BLE_SETUP_SECONDS : 15, TimeUnit.SECONDS);
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof Exception) throw (Exception) cause;
@@ -179,7 +205,6 @@ public final class TermuxBridge {
 
     private static ParcelFileDescriptor open(IBinder broker, String name, int port, int baud) throws Exception {
         Parcel request = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(Wire.DESCRIPTOR);
             request.writeString(name);
@@ -188,7 +213,29 @@ public final class TermuxBridge {
             request.writeInt(DATA_BITS);
             request.writeInt(STOP_BITS);
             request.writeInt(PARITY);
-            transact(broker, Wire.OPEN, request, reply);
+            return openStream(broker, Wire.OPEN, request);
+        } finally {
+            request.recycle();
+        }
+    }
+
+    private static ParcelFileDescriptor openBle(IBinder broker, String address) throws Exception {
+        Parcel request = Parcel.obtain();
+        try {
+            request.writeInterfaceToken(Wire.DESCRIPTOR);
+            request.writeString(address);
+            return openStream(broker, Wire.BLE_OPEN, request);
+        } catch (RemoteException failure) {
+            throw new BridgeFailure("The BLE Binder request failed. Check that USB Serial Bridge is running and supports BLE.");
+        } finally {
+            request.recycle();
+        }
+    }
+
+    private static ParcelFileDescriptor openStream(IBinder broker, int operation, Parcel request) throws Exception {
+        Parcel reply = Parcel.obtain();
+        try {
+            transact(broker, operation, request, reply);
             ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(reply);
             if (reply.dataAvail() != 0) {
                 fd.close();
@@ -197,12 +244,14 @@ public final class TermuxBridge {
             return fd;
         } finally {
             reply.recycle();
-            request.recycle();
         }
     }
 
     private static void transact(IBinder broker, int operation, Parcel request, Parcel reply) throws Exception {
         if (!broker.transact(operation, request, reply, 0)) {
+            if (operation == Wire.BLE_OPEN) {
+                throw new BridgeFailure("The installed broker does not support BLE. Update USB Serial Bridge and its Termux client.");
+            }
             throw new BridgeFailure("The installed broker does not handle this protocol version.");
         }
         reply.readException();
@@ -211,12 +260,36 @@ public final class TermuxBridge {
             case Wire.OK: return;
             case Wire.DENIED: throw new BridgeFailure("Approve Termux in USB Serial Bridge, then retry.");
             case Wire.NOT_RUNNING: throw new BridgeFailure("Open USB Serial Bridge and start or resume its foreground service.");
-            case Wire.NO_DEVICE: throw new BridgeFailure("No matching serial port. Attach a supported device and run usb-serial list.");
-            case Wire.NO_PERMISSION: throw new BridgeFailure("Enable the port and grant Android USB access in USB Serial Bridge, then retry.");
-            case Wire.BUSY: throw new BridgeFailure("The USB serial port is busy. Close the other session and retry.");
-            case Wire.IO_ERROR: throw new BridgeFailure("The broker could not open the USB serial port. Check the cable, device and settings.");
-            case Wire.BAD_ARGUMENT: throw new BridgeFailure("The broker rejected these serial settings. Check usb-serial open --help.");
-            default: throw new BridgeFailure("Unknown broker status: " + status);
+            default: break;
+        }
+        throw new BridgeFailure(operation == Wire.BLE_OPEN ? bleError(status) : usbError(status));
+    }
+
+    private static String usbError(int status) {
+        switch (status) {
+            case Wire.NO_DEVICE: return "No matching serial port. Attach a supported device and run usb-serial list.";
+            case Wire.NO_PERMISSION: return "Enable the port and grant Android USB access in USB Serial Bridge, then retry.";
+            case Wire.BUSY: return "The USB serial port is busy. Close the other session and retry.";
+            case Wire.IO_ERROR: return "The broker could not open the USB serial port. Check the cable, device and settings.";
+            case Wire.BAD_ARGUMENT: return "The broker rejected these serial settings. Check usb-serial open --help.";
+            default: return "Unknown broker status: " + status;
+        }
+    }
+
+    private static String bleError(int status) {
+        switch (status) {
+            case Wire.NO_DEVICE: return "No matching selected BLE device. Check Bluetooth and select the exact board in USB Serial Bridge.";
+            case Wire.NO_PERMISSION: return "Grant Nearby devices access to USB Serial Bridge and enable Bluetooth, then retry.";
+            case Wire.BUSY: return "The BLE shell is busy. Close the other session and retry.";
+            case Wire.IO_ERROR: return "The broker could not open the BLE shell. Check Bluetooth, the selected board and pairing.";
+            case Wire.BAD_ARGUMENT: return "The broker rejected the BLE address. Check usb-serial ble --help.";
+            case Wire.BLE_TIMEOUT: return "BLE setup timed out. Check the board and complete Android pairing promptly when prompted.";
+            case Wire.BLE_CONNECT_FAILED: return "The broker could not connect to the selected BLE device. Check Bluetooth and the board.";
+            case Wire.BLE_PROFILE_MISMATCH: return "The selected device does not expose the expected BLE shell profile. Check the board firmware.";
+            case Wire.BLE_SUBSCRIBE_FAILED: return "The broker could not enable BLE shell notifications. Check the selected board and retry.";
+            case Wire.BLE_START_FAILED: return "The broker could not start the BLE shell relay. Reopen USB Serial Bridge and retry.";
+            case Wire.BLE_SECURITY_FAILED: return "BLE pairing or link security failed. Check the board pairing window and Android pairing prompt.";
+            default: return "Unknown BLE broker status: " + status;
         }
     }
 

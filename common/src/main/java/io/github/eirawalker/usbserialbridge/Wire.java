@@ -15,6 +15,7 @@ public final class Wire {
 
     public static final int LIST = 1;
     public static final int OPEN = 2;
+    public static final int BLE_OPEN = 3; // IBinder.FIRST_CALL_TRANSACTION + 2
     public static final int OK = 0;
     public static final int DENIED = 1;
     public static final int NOT_RUNNING = 2;
@@ -23,6 +24,22 @@ public final class Wire {
     public static final int BUSY = 5;
     public static final int IO_ERROR = 6;
     public static final int BAD_ARGUMENT = 7;
+    // BLE_OPEN only. USB status numbers and parcel layouts are unchanged.
+    public static final int BLE_TIMEOUT = 8;
+    public static final int BLE_CONNECT_FAILED = 9;
+    public static final int BLE_PROFILE_MISMATCH = 10;
+    public static final int BLE_SUBSCRIBE_FAILED = 11;
+    public static final int BLE_START_FAILED = 12;
+    public static final int BLE_SECURITY_FAILED = 13;
+
+    public static boolean validBleAddress(String address) {
+        if (address == null || address.length() != 17) return false;
+        for (int i = 0; i < 17; i++) {
+            char c = address.charAt(i);
+            if (i % 3 == 2 ? c != ':' : !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F')) return false;
+        }
+        return true;
+    }
 
     public static boolean validSerial(int baud, int bits, int stop, int parity) {
         return baud >= 50 && baud <= 4_000_000 && bits >= 5 && bits <= 8

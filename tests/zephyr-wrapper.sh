@@ -22,7 +22,10 @@ if [ "$(sh "$wrapper")" != "$(printf '<%s>\n' open --miniterm --escape)" ]; then
 fi
 [ "$(sh "$wrapper" list)" = '<list>' ]
 [ "$(sh "$wrapper" doctor)" = '<doctor>' ]
+result=$(sh "$wrapper" ble --device '02:A1:B2:C3:D4:E5')
+[ "$result" = "$(printf '<%s>\n' ble --miniterm --escape --device '02:A1:B2:C3:D4:E5')" ]
 sh "$wrapper" --help >"$fixture/help"
+grep -F 'zephyr-shell ble --device' "$fixture/help" >/dev/null
 grep -F 'zephyr-shell doctor' "$fixture/help" >/dev/null
 grep -F 'zephyr-shell wifi' "$fixture/help" >/dev/null
 if PATH="$fixture" "$shell" "$wrapper" wifi >"$fixture/missing" 2>&1; then
@@ -41,4 +44,4 @@ if sh "$root/integrations/zephyr/zephyr-shell" unused >"$fixture/rejected" 2>&1;
     printf '%s\n' 'Unknown operation incorrectly accepted' >&2
     exit 1
 fi
-printf '%s\n' 'PASS: Zephyr launch, help, list, doctor, missing Wi-Fi client, and exact argument forwarding.'
+printf '%s\n' 'PASS: Zephyr USB, BLE, Wi-Fi, help, list, doctor, and exact argument forwarding.'

@@ -1,6 +1,6 @@
 # Android USB Serial Bridge
 
-A local Android USB host broker for Termux and other Android apps. It hands an authorized client a raw serial byte stream; it does not interpret Zephyr, Arduino, AT commands, or any other device protocol. No root, runtime ADB, Wi-Fi, TCP listener, pairing code, or PIN is needed for USB.
+A local Android USB host broker for Termux and other Android apps, with an optional Zephyr BLE GATT transport. It hands an authorized client a raw byte stream; it does not interpret shell commands. No root, runtime ADB, Wi-Fi, TCP listener, pairing code, or PIN is needed for USB.
 
 ## Device and client model
 
@@ -38,9 +38,12 @@ test ! -e "$PREFIX/bin/zephyr-shell" && install -m 0700 integrations/zephyr/zeph
 zephyr-shell        # USB; zephyr-shell usb is equivalent
 zephyr-shell list   # show candidate USB serial ports
 zephyr-shell doctor # check USB setup without sending data
+zephyr-shell ble --device '<address shown on the board>'
 ```
 
 On USB the shortcut selects the interactive mode above. It sends no startup bytes; press Enter if the board is waiting for input, or use `zephyr-shell usb --wake` if the board specifically expects a startup CR. `zephyr-shell wifi` is optional: it runs a separately installed and configured `zephyr-lan` executable. This repository does not provide that LAN client or manage its credentials. The wrapper never switches transports on its own.
+
+BLE requires the matching Zephyr firmware and Android Nearby devices permission. On the board, arm BLE over native USB with `board ble`; select its displayed address in the app's **Zephyr BLE shell** screen. The Termux command starts the connection and Android asks for the passkey shown over USB. The firmware requires authenticated LE Secure Connections; older Android public APIs do not independently attest the current link's L4 security. This is not Classic Bluetooth SPP, nor a generic unencrypted BLE UART. See [the BLE wire contract](docs/binder-v1.md#ble-gatt-profile) and [Termux setup](termux/README.md).
 
 Termux's command-line processes need an app-UID Binder bootstrap and locally installed, non-secret package identity metadata. See the client setup instructions; the default interactive Android USB path does not depend on ADB running. Standard Android apps can use the provider and Binder contract directly without the Termux launcher. See [the protocol](docs/binder-v1.md) and `examples/`.
 
