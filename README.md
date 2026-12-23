@@ -49,4 +49,4 @@ Termux's command-line processes need an app-UID Binder bootstrap and locally ins
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY.md).
+MITNC-1.0 for original project material. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY.md).
